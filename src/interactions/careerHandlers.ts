@@ -1,0 +1,490 @@
+import {
+  ActionRowBuilder,
+  ChannelType,
+  MessageFlags,
+  ModalBuilder,
+  PermissionFlagsBits,
+  TextInputBuilder,
+  TextInputStyle,
+  type ButtonInteraction,
+  type Client,
+  type Message,
+  type ModalSubmitInteraction,
+} from 'discord.js';
+import type { Firestore } from 'firebase-admin/firestore';
+import type { BotConfig } from '../config/env.js';
+import { getDepartment, isDepartmentKey } from '../config/careerQuestions.js';
+import type { DepartmentKey } from '../types/career.js';
+import {
+  agreeToCareerApplicationAtomic,
+  cancelCareerApplicationAtomic,
+  createCareerApplication,
+  disagreeToCareerApplicationAtomic,
+  evaluateApplicationEligibility,
+  getActiveInProgressApplication,
+  getCareerApplication,
+  getCareerPanel,
+  getUserCareerApplications,
+  reviewCareerApplicationAtomic,
+  submitCareerAnswerAtomic,
+  updateCareerApplication,
+} from '../services/careerService.js';
+import {
+  assignCareerRolesOnAcceptance,
+  editComponentsV2DmMessage,
+  postCareerReviewMessage,
+  sendComponentsV2Dm,
+  updateCareerReviewMessage,
+} from '../services/careerSyncService.js';
+import {
+  buildAcceptedDmPayload,
+  buildAgreementDmPayload,
+  buildCancelledDmPayload,
+  buildDeniedDmPayload,
+  buildDisagreedDmPayload,
+  buildExpiredDmPayload,
+  buildQuestionDmPayload,
+  buildRecordedDmPayload,
+} from '../templates/careerComponents.js';
+import { extractMemberRoleIds, hasAnyRole } from '../utils/permissions.js';
+import { logger } from '../utils/logger.js';
+
+export type ParsedCareerCustomId =
+  | { kind: 'apply'; departmentKey: DepartmentKey }
+  | { kind: 'agree'; appId: string }
+  | { kind: 'disagree'; appId: string }
+  | { kind: 'cancel'; appId: string }
+  | { kind: 'review'; decision: 'accept' | 'deny'; appId: string }
+  | { kind: 'review_modal'; decision: 'accept' | 'deny'; appId: string };
+
+export function parseCareerCustomId(raw: string): ParsedCareerCustomId | null {
+  if (!raw || typeof raw !== 'string' || !raw.startsWith('career_')) {
+    return null;
+  }
+  const parts = raw.split(':');
+  const [prefix, arg1, arg2] = parts;
+
+  if (parts.length === 2 && arg1) {
+    if (prefix === 'career_apply' && isDepartmentKey(arg1)) {
+      return { kind: 'apply', departmentKey: arg1 };
+    }
+    if (prefix === 'career_agree') {
+      return { kind: 'agree', appId: arg1 };
+    }
+    if (prefix === 'career_disagree') {
+      return { kind: 'disagree', appId: arg1 };
+    }
+    if (prefix === 'career_cancel') {
+      return { kind: 'cancel', appId: arg1 };
+    }
+  }
+
+  if (parts.length === 3 && (arg1 === 'accept' || arg1 === 'deny') && arg2) {
+    if (prefix === 'career_review') {
+      return { kind: 'review', decision: arg1, appId: arg2 };
+    }
+    if (prefix === 'career_review_modal') {
+      return { kind: 'review_modal', decision: arg1, appId: arg2 };
+    }
+  }
+
+  return null;
+}
+
+function hasCareerReviewerAccess(interaction: ButtonInteraction | ModalSubmitInteraction, config: BotConfig): boolean {
+  if (interaction.memberPermissions?.has(PermissionFlagsBits.Administrator)) {
+    return true;
+  }
+  const roles = extractMemberRoleIds(interaction.member);
+  return (
+    hasAnyRole(roles, config.careers.reviewRoleIds) ||
+    hasAnyRole(roles, config.careers.adminRoleIds)
+  );
+}
+
+export async function handleCareerButton(
+  interaction: ButtonInteraction,
+  client: Client,
+  db: Firestore,
+  config: BotConfig,
+): Promise<void> {
+  const parsed = parseCareerCustomId(interaction.customId);
+  if (!parsed) return;
+
+  // 1. Apply Button on Guild Career Hub
+  if (parsed.kind === 'apply') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const guildId = interaction.guildId ?? config.discord.guildId;
+    const panel = await getCareerPanel(db, guildId);
+    const deptDef = getDepartment(parsed.departmentKey);
+    const isOpen = panel ? Boolean(panel.departments?.[parsed.departmentKey]) : deptDef.defaultOpen;
+
+    if (!isOpen) {
+      await interaction.editReply({
+        content: `❌ Applications for **${deptDef.name}** are currently **Closed**.`,
+      });
+      return;
+    }
+
+    const userApps = await getUserCareerApplications(db, interaction.user.id);
+    const eligibility = evaluateApplicationEligibility(userApps, parsed.departmentKey);
+    if (!eligibility.allowed) {
+      if (eligibility.reason === 'ACTIVE_SESSION') {
+        await interaction.editReply({
+          content: `⚠️ You already have an active **${eligibility.existingApp.departmentName}** application in your DMs. Please finish or cancel it before starting another.`,
+        });
+        return;
+      }
+      if (eligibility.reason === 'PENDING_REVIEW') {
+        await interaction.editReply({
+          content: `ℹ️ You already have a **${deptDef.name}** application awaiting HR review. Please wait for our review team's response.`,
+        });
+        return;
+      }
+      await interaction.editReply({
+        content: `⏳ Your previous **${deptDef.name}** application was recently denied. You can reapply <t:${eligibility.retryAtUnix}:R> (<t:${eligibility.retryAtUnix}:F>).`,
+      });
+      return;
+    }
+
+    const app = await createCareerApplication(
+      db,
+      interaction.user.id,
+      interaction.user.username,
+      guildId,
+      parsed.departmentKey,
+    );
+
+    const agreementPayload = buildAgreementDmPayload(app, deptDef.questions.length, false);
+    const dmResult = await sendComponentsV2Dm(client, interaction.user.id, agreementPayload);
+
+    if (!dmResult.ok) {
+      await updateCareerApplication(db, app.appId, {
+        status: 'EXPIRED',
+        reviewReason: 'Applicant DMs closed when attempting to start application',
+      });
+      await interaction.editReply({
+        content:
+          '❌ I could not send you a DM! Please enable **Allow direct messages from server members** in your Discord privacy settings for this server, then click **Apply** again.',
+      });
+      return;
+    }
+
+    await updateCareerApplication(db, app.appId, {
+      dmChannelId: dmResult.dmChannelId,
+      lastQuestionMsgId: dmResult.messageId,
+    });
+
+    await interaction.editReply({
+      content: `📩 Check your Direct Messages! I have sent the **${deptDef.name} Application** agreement to get started.`,
+    });
+    return;
+  }
+
+  // 2. Disagree Button in DM
+  if (parsed.kind === 'disagree') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const res = await disagreeToCareerApplicationAtomic(db, parsed.appId, interaction.user.id);
+    if (res.status !== 'DECLINED' || !res.app) {
+      await interaction.editReply({
+        content: 'ℹ️ This application agreement is no longer active.',
+      });
+      return;
+    }
+
+    const totalQuestions = getDepartment(res.app.departmentKey).questions.length;
+    await editComponentsV2DmMessage(
+      client,
+      interaction.user.id,
+      interaction.message.id,
+      buildAgreementDmPayload(res.app, totalQuestions, true),
+    );
+    await sendComponentsV2Dm(
+      client,
+      interaction.user.id,
+      buildDisagreedDmPayload(res.app),
+    );
+
+    await interaction.editReply({
+      content: '🛑 Application stopped. You must click **Agree** to begin the application.',
+    });
+    return;
+  }
+
+  // 3. Agree Button in DM
+  if (parsed.kind === 'agree') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const nowUnix = Math.floor(Date.now() / 1000);
+    const res = await agreeToCareerApplicationAtomic(db, parsed.appId, interaction.user.id, nowUnix);
+    if (res.status !== 'STARTED' || !res.app) {
+      await interaction.editReply({
+        content: 'ℹ️ This application agreement has already been processed or expired.',
+      });
+      return;
+    }
+
+    const questions = getDepartment(res.app.departmentKey).questions;
+    await editComponentsV2DmMessage(
+      client,
+      interaction.user.id,
+      interaction.message.id,
+      buildAgreementDmPayload(res.app, questions.length, true),
+    );
+
+    const q1Payload = buildQuestionDmPayload(res.app, questions[0], questions.length, false);
+    const q1Send = await sendComponentsV2Dm(client, interaction.user.id, q1Payload);
+    if (q1Send.ok) {
+      await updateCareerApplication(db, res.app.appId, {
+        dmChannelId: q1Send.dmChannelId,
+        lastQuestionMsgId: q1Send.messageId,
+      });
+    }
+
+    await interaction.editReply({
+      content: `✅ **${res.app.departmentName} Application** started! Reply to Question 1 in this DM within 10 minutes.`,
+    });
+    return;
+  }
+
+  // 4. Cancel Application Button on Question DM
+  if (parsed.kind === 'cancel') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+    const res = await cancelCareerApplicationAtomic(db, parsed.appId, interaction.user.id);
+    if (res.status !== 'CANCELLED' || !res.app) {
+      await interaction.editReply({
+        content: 'ℹ️ This application is no longer active.',
+      });
+      return;
+    }
+
+    const questions = getDepartment(res.app.departmentKey).questions;
+    const qText = questions[res.app.currentQuestionIndex] ?? '';
+    await editComponentsV2DmMessage(
+      client,
+      interaction.user.id,
+      interaction.message.id,
+      buildQuestionDmPayload(res.app, qText, questions.length, true),
+    );
+    await sendComponentsV2Dm(
+      client,
+      interaction.user.id,
+      buildCancelledDmPayload(res.app),
+    );
+
+    await interaction.editReply({
+      content: '🛑 Your application has been cancelled.',
+    });
+    return;
+  }
+
+  // 5. Staff Review Accept / Deny Buttons (Open Reason Modal)
+  if (parsed.kind === 'review') {
+    if (!hasCareerReviewerAccess(interaction, config)) {
+      await interaction.reply({
+        content: '❌ You do not have permission to review career applications.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const app = await getCareerApplication(db, parsed.appId);
+    if (!app) {
+      await interaction.reply({
+        content: '❌ Application record not found in Firestore.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+    if (app.status !== 'PENDING_REVIEW') {
+      await interaction.reply({
+        content: `ℹ️ This application has already been reviewed (**${app.status}**).`,
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const actionWord = parsed.decision === 'accept' ? 'Accept' : 'Deny';
+    const modal = new ModalBuilder()
+      .setCustomId(`career_review_modal:${parsed.decision}:${parsed.appId}`)
+      .setTitle(`${actionWord} — ${app.departmentName}`.slice(0, 45))
+      .addComponents(
+        new ActionRowBuilder<TextInputBuilder>().addComponents(
+          new TextInputBuilder()
+            .setCustomId('reason')
+            .setLabel(`Why was this application ${actionWord.toLowerCase()}ed?`)
+            .setStyle(TextInputStyle.Paragraph)
+            .setRequired(true)
+            .setMinLength(3)
+            .setMaxLength(1000)
+            .setPlaceholder('Provide a clear, professional reason for the applicant and staff log...'),
+        ),
+      );
+
+    await interaction.showModal(modal);
+  }
+}
+
+export async function handleCareerModalSubmit(
+  interaction: ModalSubmitInteraction,
+  client: Client,
+  db: Firestore,
+  config: BotConfig,
+): Promise<void> {
+  const parsed = parseCareerCustomId(interaction.customId);
+  if (!parsed || parsed.kind !== 'review_modal') return;
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+
+  if (!hasCareerReviewerAccess(interaction, config)) {
+    await interaction.editReply({
+      content: '❌ You do not have permission to submit a career application review.',
+    });
+    return;
+  }
+
+  const reason = interaction.fields.getTextInputValue('reason').trim();
+  const decisionStatus = parsed.decision === 'accept' ? 'ACCEPTED' : 'DENIED';
+  const result = await reviewCareerApplicationAtomic(
+    db,
+    parsed.appId,
+    interaction.user.id,
+    decisionStatus,
+    reason,
+  );
+
+  if (result.status === 'NOT_FOUND' || !result.app) {
+    await interaction.editReply({ content: '❌ Application not found.' });
+    return;
+  }
+  if (result.status === 'ALREADY_REVIEWED') {
+    await interaction.editReply({
+      content: `ℹ️ This application was already reviewed (**${result.app.status}**) by <@${result.app.reviewedBy ?? 'staff'}>.`,
+    });
+    return;
+  }
+
+  const updatedApp = result.app;
+  let roleNote: string | undefined;
+  let dmPayload;
+
+  if (decisionStatus === 'ACCEPTED') {
+    roleNote = await assignCareerRolesOnAcceptance(client, config, updatedApp);
+    dmPayload = buildAcceptedDmPayload(updatedApp, config.careers.supportChannelId);
+  } else {
+    dmPayload = buildDeniedDmPayload(updatedApp, reason, config.careers.supportChannelId);
+  }
+
+  await updateCareerReviewMessage(client, updatedApp, roleNote);
+  const dmResult = await sendComponentsV2Dm(client, updatedApp.userId, dmPayload);
+
+  logger.info(
+    'CareerReview',
+    `${decisionStatus} ${updatedApp.appId} (${updatedApp.departmentKey}) by ${interaction.user.id}`,
+  );
+
+  const dmNotice = dmResult.ok
+    ? 'Applicant notified via DM.'
+    : '⚠️ Applicant DMs are closed — could not send decision DM.';
+  const roleSummary = roleNote ? `\n• **Roles:** ${roleNote}` : '';
+
+  await interaction.editReply({
+    content: `✅ Application **${decisionStatus}** for <@${updatedApp.userId}> (${updatedApp.departmentName}).\n• **Review Log:** Updated.\n• **DM Status:** ${dmNotice}${roleSummary}`,
+  });
+}
+
+export async function handleCareerDmMessage(
+  message: Message,
+  client: Client,
+  db: Firestore,
+  config: BotConfig,
+): Promise<void> {
+  if (message.author.bot || message.channel.type !== ChannelType.DM) {
+    return;
+  }
+
+  const activeApp = await getActiveInProgressApplication(db, message.author.id);
+  if (!activeApp) {
+    return;
+  }
+
+  const contentParts: string[] = [];
+  const text = message.content.trim();
+  if (text.length > 0) {
+    contentParts.push(text);
+  }
+  if (message.attachments.size > 0) {
+    const attachmentLines = Array.from(message.attachments.values()).map(
+      (att) => `[Attachment: ${att.name ?? 'file'}](${att.url})`,
+    );
+    contentParts.push(attachmentLines.join('\n'));
+  }
+
+  const answerText = contentParts.join('\n').trim();
+  if (!answerText) {
+    await message
+      .reply('⚠️ Please reply with text or an attachment so your answer can be recorded.')
+      .catch(() => undefined);
+    return;
+  }
+
+  const nowUnix = Math.floor(Date.now() / 1000);
+  const questions = getDepartment(activeApp.departmentKey).questions;
+  const previousQuestionText = questions[activeApp.currentQuestionIndex] ?? '';
+
+  const outcome = await submitCareerAnswerAtomic(
+    db,
+    activeApp.appId,
+    message.author.id,
+    answerText,
+    nowUnix,
+  );
+
+  if (outcome.outcome === 'INVALID_STATE') {
+    return;
+  }
+
+  // Disable the Cancel Application button on the question just answered
+  await editComponentsV2DmMessage(
+    client,
+    message.author.id,
+    activeApp.lastQuestionMsgId,
+    buildQuestionDmPayload(activeApp, previousQuestionText, questions.length, true),
+  );
+
+  if (outcome.outcome === 'EXPIRED') {
+    await sendComponentsV2Dm(client, message.author.id, buildExpiredDmPayload(outcome.app));
+    return;
+  }
+
+  if (outcome.outcome === 'NEXT_QUESTION') {
+    const nextQ = questions[outcome.app.currentQuestionIndex];
+    const nextPayload = buildQuestionDmPayload(outcome.app, nextQ, questions.length, false);
+    const sent = await sendComponentsV2Dm(client, message.author.id, nextPayload);
+    if (sent.ok) {
+      await updateCareerApplication(db, outcome.app.appId, {
+        dmChannelId: sent.dmChannelId,
+        lastQuestionMsgId: sent.messageId,
+      });
+    }
+    return;
+  }
+
+  // All questions completed -> PENDING_REVIEW
+  await sendComponentsV2Dm(client, message.author.id, buildRecordedDmPayload());
+  const reviewPost = await postCareerReviewMessage(client, config, outcome.app);
+  if (reviewPost) {
+    await updateCareerApplication(db, outcome.app.appId, {
+      reviewChannelId: reviewPost.channelId,
+      reviewMessageId: reviewPost.messageId,
+    });
+  }
+
+  logger.info(
+    'CareerApp',
+    `Completed ${outcome.app.appId} (${outcome.app.departmentKey}) by ${message.author.id}`,
+  );
+}
