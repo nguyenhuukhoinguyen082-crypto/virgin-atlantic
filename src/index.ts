@@ -3,6 +3,7 @@ import { loadBotConfig } from './config/env.js';
 import { initFirebase } from './config/firebase.js';
 import { routeInteraction } from './interactions/router.js';
 import { handleCareerDmMessage } from './interactions/careerHandlers.js';
+import { registerGuildCommands } from './commands/registerCommands.js';
 import { startScheduler } from './services/schedulerService.js';
 import { logger } from './utils/logger.js';
 
@@ -65,6 +66,9 @@ async function bootstrap(): Promise<void> {
   client.once(Events.ClientReady, (readyClient) => {
     logger.info('Discord', `Logged in as ${readyClient.user.tag}`);
     schedulerHandle = startScheduler(readyClient, db, config, 30_000);
+    void registerGuildCommands(config).catch((err) => {
+      logger.warn('Deploy', 'Startup slash command auto-sync failed (run `npm run deploy` to retry)', err);
+    });
   });
 
   client.on(Events.InteractionCreate, (interaction) => {

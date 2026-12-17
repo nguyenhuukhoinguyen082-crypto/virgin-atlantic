@@ -15,11 +15,14 @@
     "@napi-rs/canvas": "^1.2.1",
     "discord.js": "^14.28.1",
     "dotenv": "^17.2.3",
-    "firebase-admin": "^14.6.0"
+    "firebase-admin": "^12.7.0"
   },
   "devDependencies": {
     "@types/node": "^22.14.0",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2"
+    "typescript": "^5.9.3"
+  },
+  "engines": {
+    "node": ">=18.17.0"
   }
 }
