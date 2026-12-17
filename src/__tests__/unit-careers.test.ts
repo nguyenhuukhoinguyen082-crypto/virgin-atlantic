@@ -18,6 +18,7 @@ import {
   buildQuestionDmPayload,
   buildRecordedDmPayload,
   buildReviewChannelPayload,
+  buildReviewQaMessagePayloads,
   buildReviewTranscript,
 } from '../templates/careerComponents.js';
 import {
@@ -95,8 +96,8 @@ test('C-AC1: all 7 department question sets match exact required counts', () => 
     ground_crew: 13,
     cabin_crew: 12,
     flight_operator: 15,
-    human_resources: 15,
-    public_relations: 15,
+    human_resources: 14,
+    public_relations: 14,
     media_team: 12,
   };
 
@@ -106,6 +107,12 @@ test('C-AC1: all 7 department question sets match exact required counts', () => 
     assert.equal(def.questions.length, expectedCounts[key], `${key} question count mismatch`);
     for (const q of def.questions) {
       assert.ok(q.trim().length > 5);
+    }
+  }
+
+  for (const key of ['media_team', 'human_resources', 'public_relations'] as const) {
+    for (const q of DEPARTMENTS[key].questions) {
+      assert.equal(q.toLowerCase().includes('realistic'), false, `${key} should not contain flight-realism question`);
     }
   }
 
@@ -184,8 +191,43 @@ test('C-AC2b: Agreements, Question, Recorded, Accepted, Denied & oversized Revie
 
   const reviewPayload = buildReviewChannelPayload(app, { includeFile: true });
   const reviewJson = reviewPayload.components.map((c) => c.toJSON());
-  assert.ok(collectTextDisplayChars(reviewJson) < 4000, 'Review container must stay under 4000 chars even with 15 long answers');
+  assert.ok(collectTextDisplayChars(reviewJson) < 4000, 'Main review card must stay under 4000 chars');
   assert.equal(reviewPayload.files?.length, 1);
+
+  const qaMessages = buildReviewQaMessagePayloads(app);
+  assert.equal(qaMessages.length, 15, 'Each of the 15 Q&As must be its own separate message');
+  for (let i = 0; i < qaMessages.length; i++) {
+    const m = qaMessages[i];
+    assert.equal(m.flags, MessageFlags.IsComponentsV2);
+    assert.equal('content' in m, false);
+    assert.equal('embeds' in m, false);
+    const mJson = m.components.map((c) => c.toJSON());
+    assert.ok(collectTextDisplayChars(mJson) < 4000);
+    assert.ok(JSON.stringify(mJson).includes(`Detailed candidate response #${i + 1}`));
+  }
+
+  // Ultra-long single answer (>4000 chars) auto-splits across Part 1/2 without dropping text
+  const hugeAnswer = `START_MARKER ${'sentence with rich aviation detail. '.repeat(145)}END_MARKER`;
+  const hugeApp = makeApp({
+    departmentKey: 'flight_deck',
+    departmentName: 'Flight Deck',
+    answers: [
+      {
+        questionNumber: 1,
+        question: DEPARTMENTS.flight_deck.questions[0],
+        answer: hugeAnswer,
+        answeredAt: 1750000100,
+      },
+    ],
+  });
+  const hugeMessages = buildReviewQaMessagePayloads(hugeApp);
+  assert.ok(hugeMessages.length >= 2, 'Ultra-long single answer should split into Part 1/2 messages');
+  const combinedSerialized = hugeMessages.map((m) => JSON.stringify(m.components.map((c) => c.toJSON()))).join('\n');
+  assert.ok(combinedSerialized.includes('START_MARKER'));
+  assert.ok(combinedSerialized.includes('END_MARKER'));
+  for (const m of hugeMessages) {
+    assert.ok(collectTextDisplayChars(m.components.map((c) => c.toJSON())) < 4000);
+  }
 
   const transcript = buildReviewTranscript(app);
   assert.ok(transcript.includes('Q15. Any more notes and questions?'));

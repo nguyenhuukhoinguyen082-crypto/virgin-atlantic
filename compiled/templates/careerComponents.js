@@ -132,7 +132,7 @@ export function buildAcceptedDmPayload(app, supportChannelId) {
     const applicationType = `${app.departmentName} Application`;
     const container = new ContainerBuilder()
         .setAccentColor(DM_ACCENT_COLOR)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## <:icon11:1576520978845143060> Application Accepted\n> Hello <@${app.userId}>. After review by the HR team, we are excited to let you know that your application has been accepted.\n\n<:icon21:1576521232457662495> Application Type: **${applicationType}**\n\n> Please head to the training program to begin your training. If you need any help, please contact the support team via <#${supportChannelId}>. Thanks for applying, and welcome to the team.`));
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## <:icon11:1576520978845143060> Application Accepted\n> Hello <@${app.userId}>. After review by the HR team, we are excited to let you know that your application has been accepted.\n\n<:icon21:1582838642152312933> Application Type: **${applicationType}**\n\n> Please head to the training program to begin your training. If you need any help, please contact the support team via <#${supportChannelId}>. Thanks for applying, and welcome to the team.`));
     return {
         flags: MessageFlags.IsComponentsV2,
         components: [container],
@@ -142,7 +142,7 @@ export function buildDeniedDmPayload(app, reason, supportChannelId) {
     const applicationType = `${app.departmentName} Application`;
     const container = new ContainerBuilder()
         .setAccentColor(DM_ACCENT_COLOR)
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## <:icon19:1576521188908204122> Application Denied\n> Hello <@${app.userId}>. After consideration by the HR team, we regret to inform you that your application has been denied.\n\n<:icon21:1576521232457662495> Application Type: **${applicationType}**\n<:icon21:1576521232457662495> Reason: **${reason}**\n\n> You may reapply within 24 hours. If you need any help, please contact the support team via <#${supportChannelId}>. Thanks for your time and interest in the application.`));
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(`## <:icon19:1576521188908204122> Application Denied\n> Hello <@${app.userId}>. After consideration by the HR team, we regret to inform you that your application has been denied.\n\n<:icon21:1582838642152312933> Application Type: **${applicationType}**\n<:icon21:1582838642152312933> Reason: **${reason}**\n\n> You may reapply within 24 hours. If you need any help, please contact the support team via <#${supportChannelId}>. Thanks for your time and interest in the application.`));
     return {
         flags: MessageFlags.IsComponentsV2,
         components: [container],
@@ -168,21 +168,62 @@ export function buildReviewTranscript(app) {
     }
     return lines.join('\n');
 }
-function buildCompactQaSummary(app, maxChars = 2700) {
+function splitTextPreservingAll(text, maxChunkChars) {
+    const normalized = text.trim();
+    if (!normalized)
+        return ['*(Empty response)*'];
+    if (normalized.length <= maxChunkChars)
+        return [normalized];
     const chunks = [];
-    let used = 0;
-    for (const ans of app.answers) {
-        const cleanAnswer = ans.answer.replace(/\r?\n+/g, ' ').trim();
-        const preview = cleanAnswer.length > 180 ? `${cleanAnswer.slice(0, 177)}...` : cleanAnswer;
-        const block = `**Q${ans.questionNumber}. ${ans.question}**\n> ${preview}`;
-        if (used + block.length + 2 > maxChars) {
-            chunks.push(`*(Remaining Q&As truncated from preview — open the attached \`application-${app.appId}.txt\` transcript for complete unclipped answers.)*`);
-            break;
+    let cursor = 0;
+    while (cursor < normalized.length) {
+        let end = Math.min(cursor + maxChunkChars, normalized.length);
+        if (end < normalized.length) {
+            const lastNewline = normalized.lastIndexOf('\n', end);
+            const lastSpace = normalized.lastIndexOf(' ', end);
+            if (lastNewline > cursor + Math.floor(maxChunkChars * 0.5)) {
+                end = lastNewline + 1;
+            }
+            else if (lastSpace > cursor + Math.floor(maxChunkChars * 0.5)) {
+                end = lastSpace + 1;
+            }
         }
-        chunks.push(block);
-        used += block.length + 2;
+        const slice = normalized.slice(cursor, end).trimEnd();
+        if (slice.length > 0) {
+            chunks.push(slice);
+        }
+        cursor = end;
+        while (cursor < normalized.length && normalized[cursor] === '\n') {
+            cursor++;
+        }
     }
-    return chunks.join('\n\n');
+    return chunks.length > 0 ? chunks : ['*(Empty response)*'];
+}
+export function buildReviewQaMessagePayloads(app) {
+    const total = app.answers.length;
+    const payloads = [];
+    for (const ans of app.answers) {
+        const baseHeader = [
+            `### 📋 ${app.departmentName} — Question ${ans.questionNumber} / ${total}`,
+            `**Applicant:** <@${app.userId}> (\`${app.username}\` | \`${app.appId}\`)`,
+            `**Question:** ${ans.question}`,
+        ].join('\n');
+        const safeBudget = Math.max(800, 3600 - baseHeader.length);
+        const answerChunks = splitTextPreservingAll(ans.answer, safeBudget);
+        answerChunks.forEach((chunk, idx) => {
+            const partSuffix = answerChunks.length > 1 ? ` *(Part ${idx + 1}/${answerChunks.length})*` : '';
+            const container = new ContainerBuilder()
+                .setAccentColor(DM_ACCENT_COLOR)
+                .addTextDisplayComponents(new TextDisplayBuilder().setContent(`${baseHeader}${partSuffix}`))
+                .addSeparatorComponents(smallDivider())
+                .addTextDisplayComponents(new TextDisplayBuilder().setContent(`**Answer:**\n${chunk}`));
+            payloads.push({
+                flags: MessageFlags.IsComponentsV2,
+                components: [container],
+            });
+        });
+    }
+    return payloads;
 }
 export function buildReviewChannelPayload(app, options = {}) {
     const isDecided = app.status === 'ACCEPTED' || app.status === 'DENIED';
@@ -198,12 +239,14 @@ export function buildReviewChannelPayload(app, options = {}) {
         `**Applicant:** <@${app.userId}> (\`${app.username}\` | ID: \`${app.userId}\`)`,
         `**Application ID:** \`${app.appId}\`  •  **Submitted:** <t:${submittedUnix}:F> (<t:${submittedUnix}:R>)`,
     ].join('\n');
-    const qaBlock = buildCompactQaSummary(app, isDecided ? 2000 : 2750);
+    const summaryNote = app.answers.length > 0
+        ? `> **Full Responses:** All **${app.answers.length} Question & Answer** pairs are posted directly below as separate messages (zero truncation). A complete \`.txt\` transcript is also attached.`
+        : '*(No answers recorded)*';
     const container = new ContainerBuilder()
         .setAccentColor(accentColor)
         .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerBlock))
         .addSeparatorComponents(smallDivider())
-        .addTextDisplayComponents(new TextDisplayBuilder().setContent(qaBlock || '*(No answers recorded)*'));
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(summaryNote));
     if (options.includeFile !== false) {
         container.addSeparatorComponents(smallDivider());
         container.addFileComponents(new FileBuilder().setURL(`attachment://${fileName}`));

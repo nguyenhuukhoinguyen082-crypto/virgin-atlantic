@@ -4,6 +4,7 @@ import type { CareerApplicationRecord, CareerPanelRecord } from '../types/career
 import {
   buildCareerHubPayload,
   buildReviewChannelPayload,
+  buildReviewQaMessagePayloads,
   type ComponentsV2MessagePayload,
 } from '../templates/careerComponents.js';
 import { logger } from '../utils/logger.js';
@@ -108,6 +109,23 @@ export async function postCareerReviewMessage(
       components: payload.components,
       ...(payload.files ? { files: payload.files } : {}),
     });
+
+    const qaPayloads = buildReviewQaMessagePayloads(app);
+    for (let i = 0; i < qaPayloads.length; i++) {
+      try {
+        await channel.send({
+          flags: qaPayloads[i].flags,
+          components: qaPayloads[i].components,
+        });
+      } catch (qaErr) {
+        logger.warn(
+          'CareerSync',
+          `Failed posting Q&A message #${i + 1} for ${app.appId}`,
+          qaErr,
+        );
+      }
+    }
+
     return { channelId: channel.id, messageId: msg.id };
   } catch (err) {
     logger.error('CareerSync', `Failed posting staff review for ${app.appId}`, err);

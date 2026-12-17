@@ -70,8 +70,8 @@ test('AC-2.1: all 7 message templates preserve custom emojis, mentions, and None
 
   const briefing = renderBriefingMessage(flight, crew);
   assert.ok(briefing.includes('<@&1576376016715259964>'));
-  assert.ok(briefing.includes('<:icon21:1576521232457662495> Flight Deck (1/2): <@201>'));
-  assert.ok(briefing.includes('<:icon21:1576521232457662495> Cabin Crew (0/2): None'));
+  assert.ok(briefing.includes('<:icon21:1582838642152312933> Flight Deck (1/2): <@201>'));
+  assert.ok(briefing.includes('<:icon21:1582838642152312933> Cabin Crew (0/2): None'));
   assert.ok(briefing.includes('Backup Staff: None'));
 
   const board = renderFlightBoardMessage(flight);
@@ -98,12 +98,12 @@ test('AC-2.1: all 7 message templates preserve custom emojis, mentions, and None
 
 test('AC-2.2: Event description matches exact template and location points to fixed VC URL', () => {
   assert.equal(
-    stripCustomEmojis('Snack <:icon21:1576521232457662495> Bar <a:sparkle:999>'),
+    stripCustomEmojis('Snack <:icon21:1582838642152312933> Bar <a:sparkle:999>'),
     'Snack Bar',
   );
 
   const flight = makeFlight({
-    inFlightAmenities: 'Bar <:icon21:1576521232457662495> Lounge',
+    inFlightAmenities: 'Bar <:icon21:1582838642152312933> Lounge',
   });
   const desc = renderEventDescription(flight);
   assert.ok(desc.includes('<:icon8:1576520912579072032> **Hello!** Virgin Atlantic Flight **45** Has been scheduled for its departure to **John F. Kennedy International Airport**.'));

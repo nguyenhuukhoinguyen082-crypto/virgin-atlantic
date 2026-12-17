@@ -1,5 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { buildCareerHubPayload, buildReviewChannelPayload, } from '../templates/careerComponents.js';
+import { buildCareerHubPayload, buildReviewChannelPayload, buildReviewQaMessagePayloads, } from '../templates/careerComponents.js';
 import { logger } from '../utils/logger.js';
 async function fetchGuildTextChannel(client, channelId) {
     try {
@@ -78,6 +78,18 @@ export async function postCareerReviewMessage(client, config, app) {
             components: payload.components,
             ...(payload.files ? { files: payload.files } : {}),
         });
+        const qaPayloads = buildReviewQaMessagePayloads(app);
+        for (let i = 0; i < qaPayloads.length; i++) {
+            try {
+                await channel.send({
+                    flags: qaPayloads[i].flags,
+                    components: qaPayloads[i].components,
+                });
+            }
+            catch (qaErr) {
+                logger.warn('CareerSync', `Failed posting Q&A message #${i + 1} for ${app.appId}`, qaErr);
+            }
+        }
         return { channelId: channel.id, messageId: msg.id };
     }
     catch (err) {
