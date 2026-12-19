@@ -19,16 +19,6 @@ Built with **Node.js** · **TypeScript** · **discord.js v14** · **Firebase Clo
 
 ---
 
-## Boarding Pass Previews
-
-Rendered dynamically in-memory at **`1200 × 480` PNG** using `@napi-rs/canvas` (zero `node-gyp` native build hassle) with automatic cabin-class theming, collision-free seat assignment, and unique `VS####` booking references.
-
-| Upper Class | Premium | Economy |
-| :---: | :---: | :---: |
-| ![Upper Class Boarding Pass](./public/boarding-pass-upper.png) | ![Premium Boarding Pass](./public/boarding-pass-premium.png) | ![Economy Boarding Pass](./public/boarding-pass-economy.png) |
-
----
-
 ## Features
 
 ### Flight Lifecycle Management (`/flight`)
