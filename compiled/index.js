@@ -13,6 +13,9 @@ async function bootstrap() {
     if (!config.careers.reviewChannelId) {
         logger.warn('Bootstrap', 'CHANNEL_CAREER_REVIEW_ID is not configured in .env; submitted career applications cannot be posted to a review channel until set.');
     }
+    if (!config.channels.auditLogsId) {
+        logger.warn('Bootstrap', 'CHANNEL_AUDIT_LOGS_ID is not configured in .env; audit events will persist in Firestore audit_logs only until set.');
+    }
     const client = new Client({
         intents: [
             GatewayIntentBits.Guilds,

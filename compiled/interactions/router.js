@@ -15,7 +15,7 @@ export async function routeInteraction(interaction, client, db, config) {
                 await handleFlightCommand(interaction, client, db, config);
             }
             else if (interaction.commandName === 'careersetup') {
-                await handleCareerSetupCommand(interaction, db, config);
+                await handleCareerSetupCommand(interaction, client, db, config);
             }
             else if (interaction.commandName === 'careeredit') {
                 await handleCareerEditCommand(interaction, client, db, config);

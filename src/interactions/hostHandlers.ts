@@ -60,6 +60,7 @@ import {
   calculateLinkCloseExtension,
   recalculateTimeAndFlags,
 } from '../services/schedulerService.js';
+import { recordAuditLog } from '../services/auditService.js';
 
 function makeInput(
   id: string,
@@ -459,6 +460,20 @@ export async function handleHostSelectMenu(
           `operational schedule adjustment (+${delta / 60}m)`,
           newUnix,
         );
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_DELAYED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          flightId,
+          summary: `Quick-delayed VS${updated.flightNumber} by +${delta / 60}m`,
+          details: {
+            flightNumber: `VS${updated.flightNumber}`,
+            mode: 'DELAY',
+            newDepartureUnix: newUnix,
+            deltaMinutes: delta / 60,
+          },
+        });
       }
       await interaction.editReply({
         content: `✅ Shifted departure by **+${delta / 60}m** to <t:${newUnix}:F>. Recalculated timeline, synced all Discord surfaces, and posted Flight Update.`,
@@ -481,6 +496,18 @@ export async function handleHostSelectMenu(
       });
       if (updated) {
         await syncAllFlightSurfaces(client, db, config, updated);
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_EDITED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          flightId,
+          summary: `Extended link close time on VS${updated.flightNumber} by +${extendSecs / 60}m`,
+          details: {
+            flightNumber: `VS${updated.flightNumber}`,
+            nextCloseUnix: nextClose,
+          },
+        });
       }
       await interaction.editReply({
         content: `✅ Extended Private Server Link close time by **+${extendSecs / 60}m** (now closes <t:${nextClose}:R>). Announcement & Dashboard updated.`,
@@ -514,6 +541,18 @@ export async function handleHostSelectMenu(
       });
       if (updated) {
         await syncAllFlightSurfaces(client, db, config, updated);
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_EDITED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          flightId,
+          summary: `Manually opened check-in for VS${updated.flightNumber}`,
+          details: {
+            flightNumber: `VS${updated.flightNumber}`,
+            linkCloseUnix,
+          },
+        });
       }
       await interaction.editReply({
         content: `✅ Check-in opened immediately! Announcement posted; link closes <t:${linkCloseUnix}:R>.`,
@@ -535,6 +574,18 @@ export async function handleHostSelectMenu(
       });
       if (updated) {
         await syncAllFlightSurfaces(client, db, config, updated);
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_EDITED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          flightId,
+          summary: `Manually closed check-in link for VS${updated.flightNumber}`,
+          details: {
+            flightNumber: `VS${updated.flightNumber}`,
+            status: FlightStatus.LINK_CLOSED,
+          },
+        });
       }
       await interaction.editReply({
         content: '✅ Private Server Link closed immediately and Flight Board bookings locked.',
@@ -656,6 +707,20 @@ export async function handleHostModalSubmit(
       if (updated) {
         await disableOldHostDashboardDm(client, oldHostId, oldDmId);
         await syncAllFlightSurfaces(client, db, config, updated);
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_EDITED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          targetUserId: newHostId,
+          flightId,
+          summary: `Transferred host ownership of VS${updated.flightNumber}`,
+          details: {
+            flightNumber: `VS${updated.flightNumber}`,
+            previousHostId: oldHostId,
+            newHostId,
+          },
+        });
       }
       await interaction.editReply({
         content: `✅ Transferred flight host ownership to <@${newHostId}> and synced Dashboard + Scheduled Event.`,
@@ -742,6 +807,20 @@ export async function handleHostModalSubmit(
         deleteReminderMsgId,
         deleteAnnouncementMsgId,
       });
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_EDITED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        flightId,
+        summary: `Edited ${extra ?? 'details'} for VS${updated.flightNumber}`,
+        details: {
+          flightNumber: `VS${updated.flightNumber}`,
+          section: extra ?? 'unknown',
+          departureUnix: updated.departureUnix,
+          route: `${updated.depIata} -> ${updated.arrIata}`,
+        },
+      });
     }
     await interaction.editReply({
       content: '✅ Flight details updated, timeline recalculated, and every Discord surface synced!',
@@ -769,6 +848,18 @@ export async function handleHostModalSubmit(
         await syncAnnouncementMessage(client, config, updated);
       }
       await syncAllFlightSurfaces(client, db, config, updated);
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_EDITED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        flightId,
+        summary: `Updated Private Server Link for VS${updated.flightNumber}`,
+        details: {
+          flightNumber: `VS${updated.flightNumber}`,
+          section: 'private_server_link',
+        },
+      });
     }
     await interaction.editReply({ content: '✅ Private Server Link saved and synced across Discord!' });
     return;
@@ -807,6 +898,20 @@ export async function handleHostModalSubmit(
     if (newDmId && newDmId !== flight.hostDmMsgId) {
       await updateFlight(db, flightId, { hostDmMsgId: newDmId });
     }
+    void recordAuditLog(client, db, config, {
+      category: 'CREW',
+      action: 'CREW_CLAIMED',
+      guildId: config.discord.guildId,
+      actorId: interaction.user.id,
+      targetUserId: userId,
+      flightId,
+      summary: `Host assigned crew member to ${roleLabel(targetRole)} on VS${flight.flightNumber}`,
+      details: {
+        flightNumber: `VS${flight.flightNumber}`,
+        roleType: roleLabel(targetRole),
+        assignedByHost: true,
+      },
+    });
     await interaction.editReply({
       content: `✅ Assigned <@${userId}> to **${roleLabel(targetRole)}** and synced Briefing + Dashboard.`,
     });
@@ -840,7 +945,35 @@ export async function handleHostModalSubmit(
         removal.promotedUserId,
         roleLabel(removal.promotedRole),
       );
+      void recordAuditLog(client, db, config, {
+        category: 'CREW',
+        action: 'CREW_AUTO_PROMOTED',
+        guildId: config.discord.guildId,
+        actorId: 'SYSTEM',
+        targetUserId: removal.promotedUserId,
+        flightId,
+        summary: `Auto-promoted backup crew to ${roleLabel(removal.promotedRole)} on VS${flight.flightNumber}`,
+        details: {
+          flightNumber: `VS${flight.flightNumber}`,
+          promotedRole: roleLabel(removal.promotedRole),
+          replacedUserId: userId,
+        },
+      });
     }
+    void recordAuditLog(client, db, config, {
+      category: 'CREW',
+      action: 'CREW_HOST_REMOVED',
+      guildId: config.discord.guildId,
+      actorId: interaction.user.id,
+      targetUserId: userId,
+      flightId,
+      summary: `Host removed crew member from ${roleLabel(removal.removedRole!)} on VS${flight.flightNumber}`,
+      details: {
+        flightNumber: `VS${flight.flightNumber}`,
+        roleType: roleLabel(removal.removedRole!),
+        promotedUserId: removal.promotedUserId ?? null,
+      },
+    });
     await interaction.editReply({
       content: `✅ Removed <@${userId}> from **${roleLabel(removal.removedRole!)}**.${removal.promotedUserId ? ` Auto-promoted <@${removal.promotedUserId}>!` : ''}`,
     });
@@ -877,6 +1010,21 @@ export async function handleHostModalSubmit(
         } catch {
           // Ignore DM disabled
         }
+        void recordAuditLog(client, db, config, {
+          category: 'BOOKING',
+          action: 'BOOKING_HOST_REMOVED',
+          guildId: config.discord.guildId,
+          actorId: interaction.user.id,
+          targetUserId: matched.userId,
+          flightId,
+          summary: `Host removed passenger booking ${matched.bookingRef} on VS${flight.flightNumber}`,
+          details: {
+            flightNumber: `VS${flight.flightNumber}`,
+            bookingRef: matched.bookingRef,
+            cabinClass: formatCabinClassName(matched.cabinClass),
+            seatCode: matched.seatCode,
+          },
+        });
       }
       await interaction.editReply({
         content: `✅ Removed booking \`${matched.bookingRef}\` (<@${matched.userId}>) and updated Flight Board + Dashboard.`,
@@ -914,6 +1062,22 @@ export async function handleHostModalSubmit(
       } catch {
         dmSent = false;
       }
+
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_EDITED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        targetUserId: matched.userId,
+        flightId,
+        summary: `Updated passenger ${matched.bookingRef} cabin class on VS${flight.flightNumber}`,
+        details: {
+          flightNumber: `VS${flight.flightNumber}`,
+          bookingRef: res.booking.bookingRef,
+          newCabinClass: formatCabinClassName(res.booking.cabinClass),
+          newSeatCode: res.booking.seatCode,
+        },
+      });
 
       await interaction.editReply({
         content: `✅ Updated <@${matched.userId}> (\`${res.booking.bookingRef}\`) to **${formatCabinClassName(res.booking.cabinClass)}** Seat \`${res.booking.seatCode}\`.${dmSent ? ' Updated Boarding Pass sent via DM.' : ' (Passenger DMs closed.)'}`,
@@ -979,6 +1143,20 @@ export async function handleHostModalSubmit(
         deleteAnnouncementMsgId: calc.deleteAnnouncementMsgId,
       });
       await postFlightUpdate(client, config, updated, actionType, reason, parsedTime.unix);
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_DELAYED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        flightId,
+        summary: `Marked VS${updated.flightNumber} as ${actionType} to <t:${parsedTime.unix}:F>`,
+        details: {
+          flightNumber: `VS${updated.flightNumber}`,
+          actionType,
+          reason,
+          newDepartureUnix: parsedTime.unix,
+        },
+      });
     }
 
     await interaction.editReply({
@@ -1020,6 +1198,21 @@ export async function handleHostModalSubmit(
       if (newDmId && newDmId !== withNotice.hostDmMsgId) {
         await updateFlight(db, flightId, { hostDmMsgId: newDmId });
       }
+
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_CANCELLED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        flightId,
+        summary: `Cancelled Flight VS${updated.flightNumber}`,
+        details: {
+          flightNumber: `VS${updated.flightNumber}`,
+          reason,
+          affectedBookings: bookings.length,
+          affectedCrew: crew.length,
+        },
+      });
     }
 
     await interaction.editReply({
@@ -1057,6 +1250,21 @@ export async function handleHostModalSubmit(
       if (newDmId && newDmId !== updated.hostDmMsgId) {
         await updateFlight(db, flightId, { hostDmMsgId: newDmId });
       }
+
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_COMPLETED',
+        guildId: config.discord.guildId,
+        actorId: interaction.user.id,
+        flightId,
+        summary: `Completed Flight VS${updated.flightNumber} (Pax: ${totalPaxRaw}, Rating: ${flightRating})`,
+        details: {
+          flightNumber: `VS${updated.flightNumber}`,
+          totalPax: totalPaxRaw,
+          flightRating,
+          crewCount: crew.length,
+        },
+      });
     }
 
     await interaction.editReply({

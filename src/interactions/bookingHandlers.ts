@@ -20,6 +20,7 @@ import {
   syncFlightBoard,
   upsertHostDashboardDm,
 } from '../services/discordSyncService.js';
+import { recordAuditLog } from '../services/auditService.js';
 
 export async function handleBookingButton(
   interaction: ButtonInteraction,
@@ -75,6 +76,20 @@ export async function handleBookingButton(
     if (newDmId && newDmId !== flight.hostDmMsgId) {
       await updateFlight(db, flightId, { hostDmMsgId: newDmId });
     }
+
+    void recordAuditLog(client, db, config, {
+      category: 'BOOKING',
+      action: 'BOOKING_CANCELLED',
+      guildId: interaction.guildId ?? config.discord.guildId,
+      actorId: interaction.user.id,
+      targetUserId: interaction.user.id,
+      flightId,
+      summary: `Passenger cancelled booking on VS${flight.flightNumber}`,
+      details: {
+        flightNumber: `VS${flight.flightNumber}`,
+        totalBookings: cancelResult.totalBookings,
+      },
+    });
     return;
   }
 
@@ -173,6 +188,24 @@ export async function handleBookingButton(
   if (newDmId && newDmId !== flight.hostDmMsgId) {
     await updateFlight(db, flightId, { hostDmMsgId: newDmId });
   }
+
+  void recordAuditLog(client, db, config, {
+    category: 'BOOKING',
+    action: 'BOOKING_CREATED',
+    guildId: interaction.guildId ?? config.discord.guildId,
+    actorId: interaction.user.id,
+    targetUserId: interaction.user.id,
+    flightId,
+    summary: `Booked VS${flight.flightNumber} (${formatCabinClassName(outcome.booking.cabinClass)}, Seat ${outcome.booking.seatCode})`,
+    details: {
+      flightNumber: `VS${flight.flightNumber}`,
+      bookingRef: outcome.booking.bookingRef,
+      cabinClass: formatCabinClassName(outcome.booking.cabinClass),
+      seatCode: outcome.booking.seatCode,
+      dmDelivered,
+      totalBookings: outcome.totalBookings,
+    },
+  });
 
   const checkInNotice =
     flight.status === FlightStatus.CHECKIN_OPEN && flight.privateServerLink

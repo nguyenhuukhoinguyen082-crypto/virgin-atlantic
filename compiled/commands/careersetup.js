@@ -2,6 +2,7 @@ import { ChannelType, MessageFlags, PermissionFlagsBits, SlashCommandBuilder, } 
 import { DEFAULT_DEPARTMENT_STATES } from '../config/careerQuestions.js';
 import { buildCareerHubPayload } from '../templates/careerComponents.js';
 import { saveCareerPanel } from '../services/careerService.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { extractMemberRoleIds, hasAnyRole } from '../utils/permissions.js';
 import { logger } from '../utils/logger.js';
 export const careerSetupCommandData = new SlashCommandBuilder()
@@ -19,7 +20,7 @@ export function hasCareerAdminAccess(interaction, config) {
     const roles = extractMemberRoleIds(interaction.member);
     return hasAnyRole(roles, config.careers.adminRoleIds);
 }
-export async function handleCareerSetupCommand(interaction, db, config) {
+export async function handleCareerSetupCommand(interaction, client, db, config) {
     if (!interaction.guildId) {
         await interaction.reply({
             content: '❌ `/careersetup` must be used inside a Discord server.',
@@ -51,6 +52,17 @@ export async function handleCareerSetupCommand(interaction, db, config) {
     });
     await saveCareerPanel(db, interaction.guildId, targetChannel.id, sent.id, {
         ...DEFAULT_DEPARTMENT_STATES,
+    });
+    void recordAuditLog(client, db, config, {
+        category: 'CAREER',
+        action: 'CAREER_PANEL_SETUP',
+        guildId: interaction.guildId,
+        actorId: interaction.user.id,
+        summary: `Career Hub panel posted in <#${targetChannel.id}>`,
+        details: {
+            channelId: targetChannel.id,
+            messageId: sent.id,
+        },
     });
     logger.info('CareerSetup', `Posted Career Hub ${sent.id} in channel ${targetChannel.id}`);
     const reviewWarn = config.careers.reviewChannelId

@@ -47,6 +47,7 @@ export interface CareerApplicationRecord {
   lastQuestionMsgId: string | null;
   reviewChannelId: string | null;
   reviewMessageId: string | null;
+  reviewThreadId: string | null;
   reviewedBy: string | null;
   reviewReason: string | null;
   reviewedAt: number | null;

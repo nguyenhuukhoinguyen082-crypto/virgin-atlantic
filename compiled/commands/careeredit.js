@@ -2,6 +2,7 @@ import { MessageFlags, SlashCommandBuilder, } from 'discord.js';
 import { getDepartment, isDepartmentKey } from '../config/careerQuestions.js';
 import { setCareerDepartmentStatus } from '../services/careerService.js';
 import { syncCareerHubMessage } from '../services/careerSyncService.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { hasCareerAdminAccess } from './careersetup.js';
 import { logger } from '../utils/logger.js';
 export const careerEditCommandData = new SlashCommandBuilder()
@@ -52,6 +53,19 @@ export async function handleCareerEditCommand(interaction, client, db, config) {
     }
     const synced = await syncCareerHubMessage(client, config, updatedPanel);
     const deptName = getDepartment(departmentRaw).name;
+    void recordAuditLog(client, db, config, {
+        category: 'CAREER',
+        action: 'CAREER_DEPARTMENT_TOGGLED',
+        guildId: interaction.guildId,
+        actorId: interaction.user.id,
+        summary: `Set ${deptName} applications to ${isOpen ? 'Open' : 'Closed'}`,
+        details: {
+            departmentKey: departmentRaw,
+            departmentName: deptName,
+            status: isOpen ? 'OPEN' : 'CLOSED',
+            hubSynced: synced,
+        },
+    });
     logger.info('CareerEdit', `Set ${departmentRaw} => ${isOpen ? 'Open' : 'Closed'} (synced=${synced})`);
     if (!synced) {
         await interaction.editReply({

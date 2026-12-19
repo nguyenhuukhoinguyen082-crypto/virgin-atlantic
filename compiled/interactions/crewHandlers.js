@@ -3,6 +3,7 @@ import { CrewRoleType, FlightStatus } from '../types/flight.js';
 import { extractMemberRoleIds, hasAnyRole } from '../utils/permissions.js';
 import { claimCrewAtomic, getBookingsList, getFlight, removeCrewAtomic, updateFlight, } from '../services/flightService.js';
 import { notifyPromotedCrewMember, syncBriefingMessage, upsertHostDashboardDm, } from '../services/discordSyncService.js';
+import { recordAuditLog } from '../services/auditService.js';
 function getRoleConfigForAction(action, config) {
     switch (action) {
         case 'fd':
@@ -68,7 +69,35 @@ export async function handleCrewButton(interaction, action, flightId, client, db
         }
         if (removal.promotedUserId && removal.promotedRole) {
             await notifyPromotedCrewMember(client, flight, removal.promotedUserId, roleLabel(removal.promotedRole));
+            void recordAuditLog(client, db, config, {
+                category: 'CREW',
+                action: 'CREW_AUTO_PROMOTED',
+                guildId: interaction.guildId ?? config.discord.guildId,
+                actorId: 'SYSTEM',
+                targetUserId: removal.promotedUserId,
+                flightId,
+                summary: `Auto-promoted backup crew to ${roleLabel(removal.promotedRole)} on VS${flight.flightNumber}`,
+                details: {
+                    flightNumber: `VS${flight.flightNumber}`,
+                    promotedRole: roleLabel(removal.promotedRole),
+                    replacedUserId: interaction.user.id,
+                },
+            });
         }
+        void recordAuditLog(client, db, config, {
+            category: 'CREW',
+            action: 'CREW_DROPPED',
+            guildId: interaction.guildId ?? config.discord.guildId,
+            actorId: interaction.user.id,
+            targetUserId: interaction.user.id,
+            flightId,
+            summary: `Crew member dropped ${roleLabel(removal.removedRole)} on VS${flight.flightNumber}`,
+            details: {
+                flightNumber: `VS${flight.flightNumber}`,
+                roleType: roleLabel(removal.removedRole),
+                promotedUserId: removal.promotedUserId ?? null,
+            },
+        });
         const promotedText = removal.promotedUserId
             ? ` <@${removal.promotedUserId}> has been automatically promoted from Backup Staff to **${roleLabel(removal.promotedRole)}**.`
             : '';
@@ -103,11 +132,37 @@ export async function handleCrewButton(interaction, action, flightId, client, db
         await updateFlight(db, flightId, { hostDmMsgId: newDmId });
     }
     if (claim.outcome === 'BACKUP') {
+        void recordAuditLog(client, db, config, {
+            category: 'CREW',
+            action: 'CREW_BACKUP_OVERFLOW',
+            guildId: interaction.guildId ?? config.discord.guildId,
+            actorId: interaction.user.id,
+            targetUserId: interaction.user.id,
+            flightId,
+            summary: `Placed on Backup Staff (${roleMeta.label} full) on VS${flight.flightNumber}`,
+            details: {
+                flightNumber: `VS${flight.flightNumber}`,
+                intendedRole: roleMeta.label,
+            },
+        });
         await interaction.editReply({
             content: `ℹ️ **${roleMeta.label}** is currently full (**2/2**), so you have been placed on **Backup Staff** for **VS${flight.flightNumber}**. You will be automatically promoted if a slot opens.`,
         });
     }
     else {
+        void recordAuditLog(client, db, config, {
+            category: 'CREW',
+            action: 'CREW_CLAIMED',
+            guildId: interaction.guildId ?? config.discord.guildId,
+            actorId: interaction.user.id,
+            targetUserId: interaction.user.id,
+            flightId,
+            summary: `Claimed ${roleMeta.label} slot on VS${flight.flightNumber}`,
+            details: {
+                flightNumber: `VS${flight.flightNumber}`,
+                roleType: roleMeta.label,
+            },
+        });
         await interaction.editReply({
             content: `✅ You have claimed **${roleMeta.label}** on **VS${flight.flightNumber}**!`,
         });

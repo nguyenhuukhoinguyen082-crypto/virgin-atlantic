@@ -119,6 +119,7 @@ export async function createCareerApplication(db, userId, username, guildId, dep
         lastQuestionMsgId: null,
         reviewChannelId: null,
         reviewMessageId: null,
+        reviewThreadId: null,
         reviewedBy: null,
         reviewReason: null,
         reviewedAt: null,

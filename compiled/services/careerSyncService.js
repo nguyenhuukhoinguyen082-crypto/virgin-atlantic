@@ -1,5 +1,5 @@
-import { PermissionFlagsBits } from 'discord.js';
-import { buildCareerHubPayload, buildReviewChannelPayload, buildReviewQaMessagePayloads, } from '../templates/careerComponents.js';
+import { PermissionFlagsBits, ThreadAutoArchiveDuration, } from 'discord.js';
+import { buildCareerHubPayload, buildReviewChannelPayload, buildReviewThreadDecisionContent, buildReviewThreadStarterContent, formatReviewThreadName, } from '../templates/careerComponents.js';
 import { logger } from '../utils/logger.js';
 async function fetchGuildTextChannel(client, channelId) {
     try {
@@ -78,19 +78,26 @@ export async function postCareerReviewMessage(client, config, app) {
             components: payload.components,
             ...(payload.files ? { files: payload.files } : {}),
         });
-        const qaPayloads = buildReviewQaMessagePayloads(app);
-        for (let i = 0; i < qaPayloads.length; i++) {
-            try {
-                await channel.send({
-                    flags: qaPayloads[i].flags,
-                    components: qaPayloads[i].components,
-                });
-            }
-            catch (qaErr) {
-                logger.warn('CareerSync', `Failed posting Q&A message #${i + 1} for ${app.appId}`, qaErr);
-            }
+        let threadId = null;
+        try {
+            const thread = await msg.startThread({
+                name: formatReviewThreadName(app.departmentName, app.username, app.appId),
+                autoArchiveDuration: ThreadAutoArchiveDuration.OneWeek,
+                reason: `HR discussion for ${app.departmentName} application (${app.appId})`,
+            });
+            threadId = thread.id;
+            const roleIds = config.careers.reviewRoleIds.filter((id) => id.trim().length > 0);
+            await thread.send({
+                content: buildReviewThreadStarterContent(app, roleIds),
+                allowedMentions: {
+                    roles: roleIds,
+                },
+            });
         }
-        return { channelId: channel.id, messageId: msg.id };
+        catch (threadErr) {
+            logger.warn('CareerSync', `Failed creating HR discussion thread for ${app.appId}`, threadErr);
+        }
+        return { channelId: channel.id, messageId: msg.id, threadId };
     }
     catch (err) {
         logger.error('CareerSync', `Failed posting staff review for ${app.appId}`, err);
@@ -101,19 +108,38 @@ export async function updateCareerReviewMessage(client, app, roleNote) {
     if (!app.reviewChannelId || !app.reviewMessageId)
         return;
     const channel = await fetchGuildTextChannel(client, app.reviewChannelId);
-    if (!channel)
-        return;
-    try {
-        const msg = await channel.messages.fetch(app.reviewMessageId);
-        const payload = buildReviewChannelPayload(app, { roleNote, includeFile: true });
-        await msg.edit({
-            flags: payload.flags,
-            components: payload.components,
-            ...(payload.files ? { files: payload.files } : {}),
-        });
+    if (channel) {
+        try {
+            const msg = await channel.messages.fetch(app.reviewMessageId);
+            const payload = buildReviewChannelPayload(app, { roleNote, includeFile: true });
+            await msg.edit({
+                flags: payload.flags,
+                components: payload.components,
+                ...(payload.files ? { files: payload.files } : {}),
+            });
+        }
+        catch (err) {
+            logger.warn('CareerSync', `Failed updating review message ${app.reviewMessageId}`, err);
+        }
     }
-    catch (err) {
-        logger.warn('CareerSync', `Failed updating review message ${app.reviewMessageId}`, err);
+    if (app.reviewThreadId) {
+        try {
+            const fetched = await client.channels.fetch(app.reviewThreadId);
+            if (fetched && fetched.isThread()) {
+                if (fetched.archived) {
+                    await fetched.setArchived(false).catch(() => undefined);
+                }
+                await fetched.send({
+                    content: buildReviewThreadDecisionContent(app, roleNote),
+                    allowedMentions: { parse: [] },
+                });
+                await fetched.setLocked(true, `Application ${app.appId} ${app.status}`);
+                await fetched.setArchived(true, `Application ${app.appId} ${app.status}`);
+            }
+        }
+        catch (threadErr) {
+            logger.warn('CareerSync', `Failed posting decision / locking HR thread ${app.reviewThreadId} for ${app.appId}`, threadErr);
+        }
     }
 }
 export async function assignCareerRolesOnAcceptance(client, config, app) {

@@ -74,6 +74,7 @@ export function loadBotConfig(env = process.env) {
             announcementId: env.CHANNEL_FLIGHT_ANNOUNCEMENT_ID.trim(),
             updatesId: env.CHANNEL_FLIGHT_UPDATES_ID.trim(),
             logsId: env.CHANNEL_FLIGHT_LOGS_ID.trim(),
+            auditLogsId: env.CHANNEL_AUDIT_LOGS_ID?.trim() || null,
         },
         templateIds: {
             roleBriefingPingId: (env.ROLE_BRIEFING_PING_ID || '1576376016715259964').trim(),

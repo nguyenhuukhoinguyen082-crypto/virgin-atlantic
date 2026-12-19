@@ -18,8 +18,10 @@ import {
   buildQuestionDmPayload,
   buildRecordedDmPayload,
   buildReviewChannelPayload,
-  buildReviewQaMessagePayloads,
-  buildReviewTranscript,
+  buildReviewMarkdownTranscript,
+  buildReviewThreadDecisionContent,
+  buildReviewThreadStarterContent,
+  formatReviewThreadName,
 } from '../templates/careerComponents.js';
 import {
   DENIAL_COOLDOWN_MS,
@@ -46,6 +48,7 @@ function makeApp(overrides: Partial<CareerApplicationRecord> = {}): CareerApplic
     lastQuestionMsgId: 'msg1',
     reviewChannelId: 'rev1',
     reviewMessageId: 'revmsg1',
+    reviewThreadId: null,
     reviewedBy: null,
     reviewReason: null,
     reviewedAt: null,
@@ -193,21 +196,35 @@ test('C-AC2b: Agreements, Question, Recorded, Accepted, Denied & oversized Revie
   const reviewJson = reviewPayload.components.map((c) => c.toJSON());
   assert.ok(collectTextDisplayChars(reviewJson) < 4000, 'Main review card must stay under 4000 chars');
   assert.equal(reviewPayload.files?.length, 1);
+  assert.ok(JSON.stringify(reviewJson).includes('application-app_1234567890abcdef.md'));
+  assert.equal(JSON.stringify(reviewJson).includes('.txt'), false);
 
-  const qaMessages = buildReviewQaMessagePayloads(app);
-  assert.equal(qaMessages.length, 15, 'Each of the 15 Q&As must be its own separate message');
-  for (let i = 0; i < qaMessages.length; i++) {
-    const m = qaMessages[i];
-    assert.equal(m.flags, MessageFlags.IsComponentsV2);
-    assert.equal('content' in m, false);
-    assert.equal('embeds' in m, false);
-    const mJson = m.components.map((c) => c.toJSON());
-    assert.ok(collectTextDisplayChars(mJson) < 4000);
-    assert.ok(JSON.stringify(mJson).includes(`Detailed candidate response #${i + 1}`));
-  }
+  const reviewButtons = collectButtons(reviewJson);
+  assert.equal(reviewButtons.length, 2);
+  assert.equal(reviewButtons[0].label, 'Accept');
+  assert.equal(reviewButtons[0].disabled, false);
+  assert.equal(reviewButtons[1].label, 'Deny');
+  assert.equal(reviewButtons[1].disabled, false);
 
-  // Ultra-long single answer (>4000 chars) auto-splits across Part 1/2 without dropping text
-  const hugeAnswer = `START_MARKER ${'sentence with rich aviation detail. '.repeat(145)}END_MARKER`;
+  // Decided review card disables buttons and includes decision badge
+  const acceptedReview = buildReviewChannelPayload(
+    {
+      ...app,
+      status: 'ACCEPTED',
+      reviewedBy: '900001',
+      reviewReason: 'Strong answers',
+      reviewedAt: 1750005000000,
+    },
+    { roleNote: 'Assigned <@&123>', includeFile: true },
+  );
+  const acceptedReviewJson = acceptedReview.components.map((c) => c.toJSON());
+  const acceptedBtns = collectButtons(acceptedReviewJson);
+  assert.equal(acceptedBtns[0].disabled, true);
+  assert.equal(acceptedBtns[1].disabled, true);
+  assert.ok(JSON.stringify(acceptedReviewJson).includes('ACCEPTED'));
+
+  // Markdown transcript preserves full unclipped answers (5,000+ chars) with clean Markdown headings
+  const hugeAnswer = `START_MARKER\n${'Sentence with rich aviation detail. '.repeat(150)}\nEND_MARKER`;
   const hugeApp = makeApp({
     departmentKey: 'flight_deck',
     departmentName: 'Flight Deck',
@@ -220,18 +237,54 @@ test('C-AC2b: Agreements, Question, Recorded, Accepted, Denied & oversized Revie
       },
     ],
   });
-  const hugeMessages = buildReviewQaMessagePayloads(hugeApp);
-  assert.ok(hugeMessages.length >= 2, 'Ultra-long single answer should split into Part 1/2 messages');
-  const combinedSerialized = hugeMessages.map((m) => JSON.stringify(m.components.map((c) => c.toJSON()))).join('\n');
-  assert.ok(combinedSerialized.includes('START_MARKER'));
-  assert.ok(combinedSerialized.includes('END_MARKER'));
-  for (const m of hugeMessages) {
-    assert.ok(collectTextDisplayChars(m.components.map((c) => c.toJSON())) < 4000);
-  }
+  const hugeMd = buildReviewMarkdownTranscript(hugeApp);
+  assert.ok(hugeMd.startsWith('# Virgin Atlantic — Staff Application'));
+  assert.ok(hugeMd.includes(`## Q1. ${DEPARTMENTS.flight_deck.questions[0]}`));
+  assert.ok(hugeMd.includes('START_MARKER'));
+  assert.ok(hugeMd.includes('END_MARKER'));
 
-  const transcript = buildReviewTranscript(app);
-  assert.ok(transcript.includes('Q15. Any more notes and questions?'));
-  assert.ok(transcript.includes('Detailed candidate response #15'));
+  const transcriptMd = buildReviewMarkdownTranscript(app);
+  assert.ok(transcriptMd.includes('## Q15. Any more notes and questions?'));
+  assert.ok(transcriptMd.includes('Detailed candidate response #15'));
+});
+
+test('C-AC7: HR discussion thread name clamps <=100 chars and pings configured review roles cleanly', () => {
+  const longThreadName = formatReviewThreadName(
+    'Public Relations & Corporate Communications',
+    'super_extraordinarily_long_discord_applicant_username_that_exceeds_one_hundred_characters_easily',
+    'tRO6jytSt8icNz1Fh1ut',
+  );
+  assert.ok(longThreadName.length <= 100);
+  assert.ok(longThreadName.endsWith('(tRO6jy)'));
+
+  const app = makeApp({
+    appId: 'tRO6jytSt8icNz1Fh1ut',
+    departmentName: 'Flight Operator',
+    username: 'aviator_va',
+  });
+
+  const withRoles = buildReviewThreadStarterContent(app, ['111222333', '444555666']);
+  assert.ok(withRoles.includes('<@&111222333>'));
+  assert.ok(withRoles.includes('<@&444555666>'));
+  assert.ok(withRoles.includes('<@500001>'));
+
+  const withoutRoles = buildReviewThreadStarterContent(app, []);
+  assert.equal(withoutRoles.includes('<@&'), false);
+  assert.ok(withoutRoles.includes('New **Flight Operator** application ready for HR review!'));
+
+  const decisionMsg = buildReviewThreadDecisionContent(
+    {
+      appId: app.appId,
+      status: 'DENIED',
+      reviewedBy: '1383344931850027103',
+      reviewReason: 'Spam Application, denied',
+      reviewedAt: 1750005000000,
+    },
+    undefined,
+  );
+  assert.ok(decisionMsg.includes('APPLICATION DENIED'));
+  assert.ok(decisionMsg.includes('Spam Application, denied'));
+  assert.ok(decisionMsg.includes('locked and archived'));
 });
 
 test('C-AC3: parseCareerCustomId handles all 2-part and 3-part IDs within 100 chars', () => {

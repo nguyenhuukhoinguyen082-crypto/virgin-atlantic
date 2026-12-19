@@ -19,6 +19,13 @@ async function bootstrap(): Promise<void> {
     );
   }
 
+  if (!config.channels.auditLogsId) {
+    logger.warn(
+      'Bootstrap',
+      'CHANNEL_AUDIT_LOGS_ID is not configured in .env; audit events will persist in Firestore audit_logs only until set.',
+    );
+  }
+
   const client = new Client({
     intents: [
       GatewayIntentBits.Guilds,

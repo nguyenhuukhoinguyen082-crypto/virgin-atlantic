@@ -25,6 +25,10 @@ import {
   getInProgressCareerApplications,
 } from './careerService.js';
 import { editComponentsV2DmMessage, sendComponentsV2Dm } from './careerSyncService.js';
+import {
+  buildCareerMarkdownAttachment,
+  recordAuditLog,
+} from './auditService.js';
 import { buildExpiredDmPayload, buildQuestionDmPayload } from '../templates/careerComponents.js';
 import { getDepartment } from '../config/careerQuestions.js';
 import type { CareerApplicationRecord } from '../types/career.js';
@@ -202,6 +206,18 @@ export async function processFlightMilestones(
           reminderMsgId,
         });
         if (updated) current = updated;
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_MILESTONE_REMINDER',
+          guildId: config.discord.guildId,
+          actorId: 'SYSTEM',
+          flightId: current.flightId,
+          summary: `Sent T-2h reminder for VS${current.flightNumber}`,
+          details: {
+            flightNumber: `VS${current.flightNumber}`,
+            departureUnix: current.departureUnix,
+          },
+        });
         logger.info('Scheduler', `Sent T-2h reminder for VS${current.flightNumber}`);
       } else if (action === 'SEND_STAFF_PING') {
         const crew = await getCrewList(db, current.flightId);
@@ -217,6 +233,19 @@ export async function processFlightMilestones(
           staffPingSent: true,
         });
         if (updated) current = updated;
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_MILESTONE_CREW_ALERT',
+          guildId: config.discord.guildId,
+          actorId: 'SYSTEM',
+          flightId: current.flightId,
+          summary: `Sent T-30m staff briefing alert for VS${current.flightNumber}`,
+          details: {
+            flightNumber: `VS${current.flightNumber}`,
+            crewCount: crew.length,
+            hasServerLink: Boolean(current.privateServerLink),
+          },
+        });
         logger.info('Scheduler', `Sent T-30m staff ping for VS${current.flightNumber}`);
       } else if (action === 'NOTIFY_MISSING_LINK') {
         await sendUrgentHostDm(
@@ -228,6 +257,18 @@ export async function processFlightMilestones(
           missingLinkNotified: true,
         });
         if (updated) current = updated;
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_MILESTONE_MISSING_LINK',
+          guildId: config.discord.guildId,
+          actorId: 'SYSTEM',
+          targetUserId: current.hostId,
+          flightId: current.flightId,
+          summary: `Held T-0 check-in for VS${current.flightNumber} (missing Private Server Link)`,
+          details: {
+            flightNumber: `VS${current.flightNumber}`,
+          },
+        });
         logger.warn('Scheduler', `Held T-0 announcement for VS${current.flightNumber} (missing server link)`);
       } else if (action === 'OPEN_CHECKIN') {
         const linkCloseUnix = current.departureUnix + 600;
@@ -253,6 +294,19 @@ export async function processFlightMilestones(
         if (newDmId && newDmId !== current.hostDmMsgId) {
           await updateFlight(db, current.flightId, { hostDmMsgId: newDmId });
         }
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_MILESTONE_CHECKIN_OPEN',
+          guildId: config.discord.guildId,
+          actorId: 'SYSTEM',
+          flightId: current.flightId,
+          summary: `Opened T-0 check-in for VS${current.flightNumber}`,
+          details: {
+            flightNumber: `VS${current.flightNumber}`,
+            linkCloseUnix,
+            bookings: bookings.length,
+          },
+        });
         logger.info('Scheduler', `Opened T-0 check-in for VS${current.flightNumber}`);
       } else if (action === 'CLOSE_LINK') {
         await closeAnnouncementLink(client, config, current);
@@ -271,6 +325,18 @@ export async function processFlightMilestones(
         if (newDmId && newDmId !== current.hostDmMsgId) {
           await updateFlight(db, current.flightId, { hostDmMsgId: newDmId });
         }
+        void recordAuditLog(client, db, config, {
+          category: 'FLIGHT',
+          action: 'FLIGHT_MILESTONE_LINK_CLOSED',
+          guildId: config.discord.guildId,
+          actorId: 'SYSTEM',
+          flightId: current.flightId,
+          summary: `Closed T+10m server link and locked bookings for VS${current.flightNumber}`,
+          details: {
+            flightNumber: `VS${current.flightNumber}`,
+            bookings: bookings.length,
+          },
+        });
         logger.info('Scheduler', `Closed T+10m server link & locked bookings for VS${current.flightNumber}`);
       }
     } catch (err) {
@@ -306,6 +372,17 @@ export async function processExpiredCancelNotices(
     try {
       await safeDeleteMessage(client, config.channels.updatesId, flight.cancelNoticeMsgId);
       await updateFlight(db, flight.flightId, { cancelNoticeDeleted: true });
+      void recordAuditLog(client, db, config, {
+        category: 'FLIGHT',
+        action: 'FLIGHT_CANCEL_NOTICE_DELETED',
+        guildId: config.discord.guildId,
+        actorId: 'SYSTEM',
+        flightId: flight.flightId,
+        summary: `Auto-deleted 24h cancellation notice for VS${flight.flightNumber}`,
+        details: {
+          flightNumber: `VS${flight.flightNumber}`,
+        },
+      });
       logger.info('Scheduler', `Auto-deleted 24h cancellation notice for VS${flight.flightNumber}`);
     } catch (err) {
       logger.error('Scheduler', `Error deleting cancel notice for ${flight.flightId}`, err);
@@ -323,6 +400,7 @@ export function shouldExpireCareerApp(
 export async function processExpiredCareerApplications(
   client: Client,
   db: Firestore,
+  config: BotConfig,
   nowUnix: number = Math.floor(Date.now() / 1000),
 ): Promise<void> {
   const activeApps = await getInProgressCareerApplications(db);
@@ -342,6 +420,21 @@ export async function processExpiredCareerApplications(
           buildQuestionDmPayload(res.app, qText, questions.length, true),
         );
         await sendComponentsV2Dm(client, res.app.userId, buildExpiredDmPayload(res.app));
+        void recordAuditLog(client, db, config, {
+          category: 'CAREER',
+          action: 'CAREER_EXPIRED',
+          guildId: res.app.guildId,
+          actorId: 'SYSTEM',
+          targetUserId: res.app.userId,
+          appId: res.app.appId,
+          summary: `${res.app.departmentName} application expired after 10m timer on Q${res.app.currentQuestionIndex + 1}`,
+          details: {
+            departmentKey: res.app.departmentKey,
+            departmentName: res.app.departmentName,
+            answeredCount: res.app.answers.length,
+          },
+          markdownFile: buildCareerMarkdownAttachment(res.app),
+        });
         logger.info('Scheduler', `Expired career application ${res.app.appId} (${res.app.departmentKey}) for user ${res.app.userId}`);
       }
     } catch (err) {
@@ -368,7 +461,7 @@ export function startScheduler(
         await processFlightMilestones(client, db, config, flight, nowUnix);
       }
       await processExpiredCancelNotices(client, db, config, nowUnix);
-      await processExpiredCareerApplications(client, db, nowUnix);
+      await processExpiredCareerApplications(client, db, config, nowUnix);
     } catch (err) {
       logger.error('Scheduler', 'Polling tick failed', err);
     } finally {

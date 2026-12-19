@@ -5,6 +5,7 @@ import { formatCabinClassName } from '../templates/messages.js';
 import { renderBoardingPass } from '../canvas/boardingPass.js';
 import { createBookingAtomic, deleteBookingAtomic, getBookingsList, getCrewList, getFlight, updateFlight, } from '../services/flightService.js';
 import { buildBookingCancelComponents, buildBookingDmEmbed, createBoardingPassAttachment, syncFlightBoard, upsertHostDashboardDm, } from '../services/discordSyncService.js';
+import { recordAuditLog } from '../services/auditService.js';
 export async function handleBookingButton(interaction, action, flightId, client, db, config) {
     if (action === 'cx') {
         await interaction.deferUpdate();
@@ -49,6 +50,19 @@ export async function handleBookingButton(interaction, action, flightId, client,
         if (newDmId && newDmId !== flight.hostDmMsgId) {
             await updateFlight(db, flightId, { hostDmMsgId: newDmId });
         }
+        void recordAuditLog(client, db, config, {
+            category: 'BOOKING',
+            action: 'BOOKING_CANCELLED',
+            guildId: interaction.guildId ?? config.discord.guildId,
+            actorId: interaction.user.id,
+            targetUserId: interaction.user.id,
+            flightId,
+            summary: `Passenger cancelled booking on VS${flight.flightNumber}`,
+            details: {
+                flightNumber: `VS${flight.flightNumber}`,
+                totalBookings: cancelResult.totalBookings,
+            },
+        });
         return;
     }
     if (action !== 'go') {
@@ -126,6 +140,23 @@ export async function handleBookingButton(interaction, action, flightId, client,
     if (newDmId && newDmId !== flight.hostDmMsgId) {
         await updateFlight(db, flightId, { hostDmMsgId: newDmId });
     }
+    void recordAuditLog(client, db, config, {
+        category: 'BOOKING',
+        action: 'BOOKING_CREATED',
+        guildId: interaction.guildId ?? config.discord.guildId,
+        actorId: interaction.user.id,
+        targetUserId: interaction.user.id,
+        flightId,
+        summary: `Booked VS${flight.flightNumber} (${formatCabinClassName(outcome.booking.cabinClass)}, Seat ${outcome.booking.seatCode})`,
+        details: {
+            flightNumber: `VS${flight.flightNumber}`,
+            bookingRef: outcome.booking.bookingRef,
+            cabinClass: formatCabinClassName(outcome.booking.cabinClass),
+            seatCode: outcome.booking.seatCode,
+            dmDelivered,
+            totalBookings: outcome.totalBookings,
+        },
+    });
     const checkInNotice = flight.status === FlightStatus.CHECKIN_OPEN && flight.privateServerLink
         ? `\n\n🟢 **Check-in is already OPEN!** Join here before it closes <t:${flight.linkCloseUnix ?? flight.departureUnix + 600}:R>: ${flight.privateServerLink}`
         : '';

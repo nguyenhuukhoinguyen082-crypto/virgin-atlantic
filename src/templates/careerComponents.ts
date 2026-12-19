@@ -301,98 +301,87 @@ export function buildDeniedDmPayload(
   };
 }
 
-export function buildReviewTranscript(app: CareerApplicationRecord): string {
+export function buildReviewMarkdownTranscript(app: CareerApplicationRecord): string {
   const submittedUnix = Math.floor((app.updatedAt || Date.now()) / 1000);
   const lines: string[] = [
-    'VIRGIN ATLANTIC — STAFF APPLICATION TRANSCRIPT',
-    '================================================',
-    `Application ID : ${app.appId}`,
-    `Department     : ${app.departmentName} Application`,
-    `Applicant      : ${app.username} (${app.userId})`,
-    `Submitted UTC  : ${new Date(submittedUnix * 1000).toISOString()}`,
-    `Total Questions: ${app.answers.length}`,
-    '================================================',
+    '# Virgin Atlantic — Staff Application',
+    '',
+    `- **Application ID:** \`${app.appId}\``,
+    `- **Department:** ${app.departmentName} Application`,
+    `- **Applicant:** ${app.username} (ID: \`${app.userId}\`)`,
+    `- **Submitted (UTC):** ${new Date(submittedUnix * 1000).toISOString()}`,
+    `- **Total Questions Answered:** ${app.answers.length}`,
+    '',
+    '---',
     '',
   ];
 
   for (const ans of app.answers) {
-    lines.push(`Q${ans.questionNumber}. ${ans.question}`);
-    lines.push(`Answer: ${ans.answer}`);
+    const cleanAnswer = ans.answer.trim().length > 0 ? ans.answer : '*(Empty response)*';
+    lines.push(`## Q${ans.questionNumber}. ${ans.question}`);
+    lines.push('');
+    lines.push(cleanAnswer);
     lines.push('');
   }
 
   return lines.join('\n');
 }
 
-function splitTextPreservingAll(text: string, maxChunkChars: number): string[] {
-  const normalized = text.trim();
-  if (!normalized) return ['*(Empty response)*'];
-  if (normalized.length <= maxChunkChars) return [normalized];
-
-  const chunks: string[] = [];
-  let cursor = 0;
-
-  while (cursor < normalized.length) {
-    let end = Math.min(cursor + maxChunkChars, normalized.length);
-    if (end < normalized.length) {
-      const lastNewline = normalized.lastIndexOf('\n', end);
-      const lastSpace = normalized.lastIndexOf(' ', end);
-      if (lastNewline > cursor + Math.floor(maxChunkChars * 0.5)) {
-        end = lastNewline + 1;
-      } else if (lastSpace > cursor + Math.floor(maxChunkChars * 0.5)) {
-        end = lastSpace + 1;
-      }
-    }
-    const slice = normalized.slice(cursor, end).trimEnd();
-    if (slice.length > 0) {
-      chunks.push(slice);
-    }
-    cursor = end;
-    while (cursor < normalized.length && normalized[cursor] === '\n') {
-      cursor++;
-    }
-  }
-
-  return chunks.length > 0 ? chunks : ['*(Empty response)*'];
+export function formatReviewThreadName(
+  departmentName: string,
+  username: string,
+  appId: string,
+): string {
+  const shortId = appId.slice(0, 6);
+  const prefix = `HR Discussion • ${departmentName} — `;
+  const suffix = ` (${shortId})`;
+  const availableForUsername = Math.max(3, 100 - prefix.length - suffix.length);
+  const safeUsername =
+    username.length > availableForUsername
+      ? `${username.slice(0, Math.max(1, availableForUsername - 1))}…`
+      : username;
+  const full = `${prefix}${safeUsername}${suffix}`;
+  return full.length <= 100 ? full : full.slice(0, 100);
 }
 
-export function buildReviewQaMessagePayloads(
-  app: CareerApplicationRecord,
-): ComponentsV2MessagePayload[] {
-  const total = app.answers.length;
-  const payloads: ComponentsV2MessagePayload[] = [];
+export function buildReviewThreadStarterContent(
+  app: Pick<CareerApplicationRecord, 'appId' | 'userId' | 'username' | 'departmentName'>,
+  reviewRoleIds: readonly string[],
+): string {
+  const pings = reviewRoleIds
+    .map((id) => id.trim())
+    .filter((id) => id.length > 0)
+    .map((id) => `<@&${id}>`)
+    .join(' ');
 
-  for (const ans of app.answers) {
-    const baseHeader = [
-      `### 📋 ${app.departmentName} — Question ${ans.questionNumber} / ${total}`,
-      `**Applicant:** <@${app.userId}> (\`${app.username}\` | \`${app.appId}\`)`,
-      `**Question:** ${ans.question}`,
-    ].join('\n');
+  const lines = [
+    pings ? `${pings} — New **${app.departmentName}** application ready for HR review!` : `New **${app.departmentName}** application ready for HR review!`,
+    `**Applicant:** <@${app.userId}> (\`${app.username}\`) • **Application ID:** \`${app.appId}\``,
+    '> Review the attached `.md` transcript on the card above and use this thread for HR discussion before clicking **Accept** or **Deny**.',
+  ];
 
-    const safeBudget = Math.max(800, 3600 - baseHeader.length);
-    const answerChunks = splitTextPreservingAll(ans.answer, safeBudget);
+  return lines.join('\n');
+}
 
-    answerChunks.forEach((chunk, idx) => {
-      const partSuffix =
-        answerChunks.length > 1 ? ` *(Part ${idx + 1}/${answerChunks.length})*` : '';
-      const container = new ContainerBuilder()
-        .setAccentColor(DM_ACCENT_COLOR)
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(`${baseHeader}${partSuffix}`),
-        )
-        .addSeparatorComponents(smallDivider())
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(`**Answer:**\n${chunk}`),
-        );
+export function buildReviewThreadDecisionContent(
+  app: Pick<CareerApplicationRecord, 'appId' | 'status' | 'reviewedBy' | 'reviewReason' | 'reviewedAt'>,
+  roleNote?: string,
+): string {
+  const decisionUnix = Math.floor((app.reviewedAt ?? Date.now()) / 1000);
+  const badge =
+    app.status === 'ACCEPTED'
+      ? '<:icon11:1576520978845143060> **APPLICATION ACCEPTED**'
+      : '<:icon19:1576521188908204122> **APPLICATION DENIED**';
 
-      payloads.push({
-        flags: MessageFlags.IsComponentsV2,
-        components: [container],
-      });
-    });
+  const lines = [
+    `${badge} by <@${app.reviewedBy ?? 'staff'}> (<t:${decisionUnix}:F>)`,
+    `**Reason:** ${app.reviewReason ?? 'No reason provided'}`,
+  ];
+  if (roleNote) {
+    lines.push(`**Role Assignment:** ${roleNote}`);
   }
-
-  return payloads;
+  lines.push('🔒 *This HR discussion thread is now locked and archived.*');
+  return lines.join('\n');
 }
 
 export function buildReviewChannelPayload(
@@ -404,7 +393,7 @@ export function buildReviewChannelPayload(
 ): ComponentsV2MessagePayload {
   const isDecided = app.status === 'ACCEPTED' || app.status === 'DENIED';
   const submittedUnix = Math.floor((app.updatedAt || Date.now()) / 1000);
-  const fileName = `application-${app.appId}.txt`;
+  const fileName = `application-${app.appId}.md`;
 
   const accentColor =
     app.status === 'ACCEPTED'
@@ -421,7 +410,7 @@ export function buildReviewChannelPayload(
 
   const summaryNote =
     app.answers.length > 0
-      ? `> **Full Responses:** All **${app.answers.length} Question & Answer** pairs are posted directly below as separate messages (zero truncation). A complete \`.txt\` transcript is also attached.`
+      ? `> **Responses (${app.answers.length} Q&As):** Open the attached \`${fileName}\` file below to review all answers, and use the thread below for HR discussion.`
       : '*(No answers recorded)*';
 
   const container = new ContainerBuilder()
@@ -478,7 +467,7 @@ export function buildReviewChannelPayload(
   };
 
   if (options.includeFile !== false) {
-    const transcript = buildReviewTranscript(app);
+    const transcript = buildReviewMarkdownTranscript(app);
     payload.files = [
       new AttachmentBuilder(Buffer.from(transcript, 'utf8'), { name: fileName }),
     ];

@@ -25,6 +25,7 @@ import {
   postFlightBoard,
   upsertHostDashboardDm,
 } from '../services/discordSyncService.js';
+import { recordAuditLog } from '../services/auditService.js';
 import { logger } from '../utils/logger.js';
 
 export const flightCommandData = new SlashCommandBuilder()
@@ -282,6 +283,25 @@ export async function handleFlightCommand(
   if (hostDmMsgId) {
     flight = (await updateFlight(db, flight.flightId, { hostDmMsgId })) ?? flight;
   }
+
+  void recordAuditLog(client, db, config, {
+    category: 'FLIGHT',
+    action: 'FLIGHT_CREATED',
+    guildId: interaction.guildId ?? config.discord.guildId,
+    actorId: interaction.user.id,
+    targetUserId: flight.hostId !== interaction.user.id ? flight.hostId : null,
+    flightId: flight.flightId,
+    summary: `Created Flight VS${flight.flightNumber} (${flight.depIata} -> ${flight.arrIata})`,
+    details: {
+      flightNumber: `VS${flight.flightNumber}`,
+      callsign: flight.callsign,
+      aircraft: flight.aircraft,
+      route: `${flight.depIata} -> ${flight.arrIata}`,
+      departureUnix: flight.departureUnix,
+      cabinClasses: flight.cabinClassLabel,
+      hostId: flight.hostId,
+    },
+  });
 
   logger.info('FlightCommand', `Created flight VS${flight.flightNumber} (${flight.flightId}) by ${interaction.user.id}`);
 

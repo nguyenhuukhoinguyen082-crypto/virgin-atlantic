@@ -46,6 +46,10 @@ import {
   buildQuestionDmPayload,
   buildRecordedDmPayload,
 } from '../templates/careerComponents.js';
+import {
+  buildCareerMarkdownAttachment,
+  recordAuditLog,
+} from '../services/auditService.js';
 import { extractMemberRoleIds, hasAnyRole } from '../utils/permissions.js';
 import { logger } from '../utils/logger.js';
 
@@ -176,6 +180,21 @@ export async function handleCareerButton(
       lastQuestionMsgId: dmResult.messageId,
     });
 
+    void recordAuditLog(client, db, config, {
+      category: 'CAREER',
+      action: 'CAREER_STARTED',
+      guildId: app.guildId,
+      actorId: interaction.user.id,
+      targetUserId: interaction.user.id,
+      appId: app.appId,
+      summary: `Started ${deptDef.name} application (DM agreement sent)`,
+      details: {
+        departmentKey: app.departmentKey,
+        departmentName: deptDef.name,
+        username: interaction.user.username,
+      },
+    });
+
     await interaction.editReply({
       content: `📩 Check your Direct Messages! I have sent the **${deptDef.name} Application** agreement to get started.`,
     });
@@ -206,6 +225,20 @@ export async function handleCareerButton(
       interaction.user.id,
       buildDisagreedDmPayload(res.app),
     );
+
+    void recordAuditLog(client, db, config, {
+      category: 'CAREER',
+      action: 'CAREER_DISAGREED',
+      guildId: res.app.guildId,
+      actorId: interaction.user.id,
+      targetUserId: interaction.user.id,
+      appId: res.app.appId,
+      summary: `Applicant declined agreement for ${res.app.departmentName}`,
+      details: {
+        departmentKey: res.app.departmentKey,
+        departmentName: res.app.departmentName,
+      },
+    });
 
     await interaction.editReply({
       content: '🛑 Application stopped. You must click **Agree** to begin the application.',
@@ -243,6 +276,21 @@ export async function handleCareerButton(
       });
     }
 
+    void recordAuditLog(client, db, config, {
+      category: 'CAREER',
+      action: 'CAREER_AGREED',
+      guildId: res.app.guildId,
+      actorId: interaction.user.id,
+      targetUserId: interaction.user.id,
+      appId: res.app.appId,
+      summary: `Applicant accepted agreement for ${res.app.departmentName} (Question 1/${questions.length} sent)`,
+      details: {
+        departmentKey: res.app.departmentKey,
+        departmentName: res.app.departmentName,
+        totalQuestions: questions.length,
+      },
+    });
+
     await interaction.editReply({
       content: `✅ **${res.app.departmentName} Application** started! Reply to Question 1 in this DM within 10 minutes.`,
     });
@@ -274,6 +322,22 @@ export async function handleCareerButton(
       interaction.user.id,
       buildCancelledDmPayload(res.app),
     );
+
+    void recordAuditLog(client, db, config, {
+      category: 'CAREER',
+      action: 'CAREER_CANCELLED',
+      guildId: res.app.guildId,
+      actorId: interaction.user.id,
+      targetUserId: interaction.user.id,
+      appId: res.app.appId,
+      summary: `Applicant cancelled ${res.app.departmentName} application at Q${res.app.currentQuestionIndex + 1}`,
+      details: {
+        departmentKey: res.app.departmentKey,
+        departmentName: res.app.departmentName,
+        answeredCount: res.app.answers.length,
+      },
+      markdownFile: buildCareerMarkdownAttachment(res.app),
+    });
 
     await interaction.editReply({
       content: '🛑 Your application has been cancelled.',
@@ -381,6 +445,25 @@ export async function handleCareerModalSubmit(
   await updateCareerReviewMessage(client, updatedApp, roleNote);
   const dmResult = await sendComponentsV2Dm(client, updatedApp.userId, dmPayload);
 
+  void recordAuditLog(client, db, config, {
+    category: 'CAREER',
+    action: decisionStatus === 'ACCEPTED' ? 'CAREER_ACCEPTED' : 'CAREER_DENIED',
+    guildId: updatedApp.guildId,
+    actorId: interaction.user.id,
+    targetUserId: updatedApp.userId,
+    appId: updatedApp.appId,
+    summary: `${decisionStatus} ${updatedApp.departmentName} application for ${updatedApp.username}`,
+    details: {
+      departmentKey: updatedApp.departmentKey,
+      departmentName: updatedApp.departmentName,
+      reason,
+      roleNote: roleNote ?? null,
+      dmDelivered: dmResult.ok,
+      reviewThreadId: updatedApp.reviewThreadId ?? null,
+    },
+    markdownFile: buildCareerMarkdownAttachment(updatedApp),
+  });
+
   logger.info(
     'CareerReview',
     `${decisionStatus} ${updatedApp.appId} (${updatedApp.departmentKey}) by ${interaction.user.id}`,
@@ -457,6 +540,21 @@ export async function handleCareerDmMessage(
 
   if (outcome.outcome === 'EXPIRED') {
     await sendComponentsV2Dm(client, message.author.id, buildExpiredDmPayload(outcome.app));
+    void recordAuditLog(client, db, config, {
+      category: 'CAREER',
+      action: 'CAREER_EXPIRED',
+      guildId: outcome.app.guildId,
+      actorId: 'SYSTEM',
+      targetUserId: outcome.app.userId,
+      appId: outcome.app.appId,
+      summary: `${outcome.app.departmentName} application expired at Q${outcome.app.currentQuestionIndex + 1}`,
+      details: {
+        departmentKey: outcome.app.departmentKey,
+        departmentName: outcome.app.departmentName,
+        answeredCount: outcome.app.answers.length,
+      },
+      markdownFile: buildCareerMarkdownAttachment(outcome.app),
+    });
     return;
   }
 
@@ -480,8 +578,27 @@ export async function handleCareerDmMessage(
     await updateCareerApplication(db, outcome.app.appId, {
       reviewChannelId: reviewPost.channelId,
       reviewMessageId: reviewPost.messageId,
+      reviewThreadId: reviewPost.threadId,
     });
   }
+
+  void recordAuditLog(client, db, config, {
+    category: 'CAREER',
+    action: 'CAREER_SUBMITTED',
+    guildId: outcome.app.guildId,
+    actorId: outcome.app.userId,
+    targetUserId: outcome.app.userId,
+    appId: outcome.app.appId,
+    summary: `Submitted completed ${outcome.app.departmentName} application (${outcome.app.answers.length} Q&As)`,
+    details: {
+      departmentKey: outcome.app.departmentKey,
+      departmentName: outcome.app.departmentName,
+      totalAnswers: outcome.app.answers.length,
+      reviewMessageId: reviewPost?.messageId ?? null,
+      reviewThreadId: reviewPost?.threadId ?? null,
+    },
+    markdownFile: buildCareerMarkdownAttachment(outcome.app),
+  });
 
   logger.info(
     'CareerApp',
